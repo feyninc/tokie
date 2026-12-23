@@ -113,6 +113,91 @@ const BYTELEVEL_POST: &str = r#"{
     "post_processor": {"type": "ByteLevel", "add_prefix_space": true}
 }"#;
 
+/// Llama 3 shape: a `Sequence` of a `ByteLevel`, which adds no ids, and a
+/// template with 1 before A and 1 before B.
+const SEQUENCE_POST: &str = r#"{
+    "model": {
+        "type": "BPE",
+        "vocab": {".": 0, ":": 1, ".:": 2},
+        "merges": [". :"]
+    },
+    "post_processor": {
+        "type": "Sequence",
+        "processors": [
+            {"type": "ByteLevel", "add_prefix_space": true, "trim_offsets": false, "use_regex": true},
+            {
+                "type": "TemplateProcessing",
+                "single": [
+                    {"SpecialToken": {"id": "<s>", "type_id": 0}},
+                    {"Sequence": {"id": "A", "type_id": 0}}
+                ],
+                "pair": [
+                    {"SpecialToken": {"id": "<s>", "type_id": 0}},
+                    {"Sequence": {"id": "A", "type_id": 0}},
+                    {"SpecialToken": {"id": "<s>", "type_id": 1}},
+                    {"Sequence": {"id": "B", "type_id": 1}}
+                ],
+                "special_tokens": {
+                    "<s>": {"id": "<s>", "ids": [4], "tokens": ["<s>"]}
+                }
+            }
+        ]
+    }
+}"#;
+
+/// Two templates in one `Sequence`.
+const SEQUENCE_TWO_TEMPLATES: &str = r#"{
+    "model": {
+        "type": "BPE",
+        "vocab": {".": 0, ":": 1, ".:": 2},
+        "merges": [". :"]
+    },
+    "post_processor": {
+        "type": "Sequence",
+        "processors": [
+            {
+                "type": "TemplateProcessing",
+                "single": [
+                    {"SpecialToken": {"id": "<s>", "type_id": 0}},
+                    {"Sequence": {"id": "A", "type_id": 0}}
+                ],
+                "special_tokens": {"<s>": {"id": "<s>", "ids": [4], "tokens": ["<s>"]}}
+            },
+            {
+                "type": "TemplateProcessing",
+                "single": [
+                    {"Sequence": {"id": "A", "type_id": 0}},
+                    {"SpecialToken": {"id": "</s>", "type_id": 0}}
+                ],
+                "special_tokens": {"</s>": {"id": "</s>", "ids": [5], "tokens": ["</s>"]}}
+            }
+        ]
+    }
+}"#;
+
+/// A `Sequence` with no template adds nothing.
+const SEQUENCE_NO_TEMPLATE: &str = r#"{
+    "model": {
+        "type": "BPE",
+        "vocab": {".": 0, ":": 1, ".:": 2},
+        "merges": [". :"]
+    },
+    "post_processor": {
+        "type": "Sequence",
+        "processors": [{"type": "ByteLevel", "add_prefix_space": true}]
+    }
+}"#;
+
+/// A `Sequence` with no `processors` list.
+const SEQUENCE_NO_LIST: &str = r#"{
+    "model": {
+        "type": "BPE",
+        "vocab": {".": 0, ":": 1, ".:": 2},
+        "merges": [". :"]
+    },
+    "post_processor": {"type": "Sequence"}
+}"#;
+
 /// SentencePiece-style bytes on a BPE model: the decoder asks for raw byte
 /// tokens, and `Strip` asks for the lead-space strip. Ids 0..=4 are single
 /// bytes, 5 is `b`, 6 is a gap, 7 is a merge result, 8 is an added special.
@@ -409,6 +494,51 @@ fn num_special_tokens_to_add_counts_template_runs() {
         paired.len() - first.len() - second.len(),
         pair.num_special_tokens_to_add(true)
     );
+}
+
+#[test]
+fn a_template_inside_a_sequence_post_processor_is_applied() {
+    let mut tok = Tokenizer::json(SEQUENCE_POST).unwrap();
+    assert_eq!(tok.num_special_tokens_to_add(false), 1);
+    assert_eq!(tok.num_special_tokens_to_add(true), 2);
+
+    let mut ids = Vec::new();
+    tok.encode_plus(".:.", &mut ids).unwrap();
+    assert_eq!(ids, [4, 2, 0]);
+
+    ids.clear();
+    tok.encode_plus(Plus::new(".:.").pair(":"), &mut ids).unwrap();
+    assert_eq!(ids, [4, 2, 0, 4, 1]);
+
+    // The `.tokie` file stores the template it was built with.
+    let path = temp_path("sequence-post.tokie");
+    tok.to_file(&path).unwrap();
+    let mut loaded = Tokenizer::from_file(&path).unwrap();
+    ids.clear();
+    loaded.encode_plus(Plus::new(".:.").pair(":"), &mut ids).unwrap();
+    assert_eq!(ids, [4, 2, 0, 4, 1]);
+
+    cleanup(&path);
+}
+
+#[test]
+fn a_sequence_post_processor_without_a_template_adds_nothing() {
+    let mut tok = Tokenizer::json(SEQUENCE_NO_TEMPLATE).unwrap();
+    assert_eq!(tok.num_special_tokens_to_add(false), 0);
+    assert_eq!(tok.num_special_tokens_to_add(true), 0);
+
+    let mut ids = Vec::new();
+    tok.encode_plus(".:.", &mut ids).unwrap();
+    assert_eq!(ids, [2, 0]);
+}
+
+#[test]
+fn a_sequence_post_processor_with_two_templates_or_no_list_is_refused() {
+    let err = load_err(Tokenizer::json(SEQUENCE_TWO_TEMPLATES));
+    assert!(err.to_string().contains("more than one template"), "{err}");
+
+    let err = load_err(Tokenizer::json(SEQUENCE_NO_LIST));
+    assert!(err.to_string().contains("has no processors"), "{err}");
 }
 
 #[test]
