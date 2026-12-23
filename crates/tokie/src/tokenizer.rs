@@ -2227,7 +2227,7 @@ struct Post {
     has_pair: bool,
 }
 
-/// Single-sequence template. Anything other than `TemplateProcessing` adds
+/// Single-sequence template, also inside a `Sequence`. Anything else adds
 /// no ids. Specials before the sequence are the prefix. Specials after it
 /// are the suffix. A pair template stores the ids before A, between A and B,
 /// and after B.
@@ -2244,6 +2244,22 @@ fn post_of(value: Option<&Value>) -> Result<Post, String> {
         return Ok(empty);
     };
     let obj = value.as_object().ok_or("post_processor is not an object")?;
+    if obj.get("type").and_then(|v| v.as_str()) == Some("Sequence") {
+        let kids = obj
+            .get("processors")
+            .and_then(|v| v.as_array())
+            .ok_or("sequence post_processor has no processors")?;
+        let mut templates = kids
+            .iter()
+            .filter(|kid| kid.get("type").and_then(|v| v.as_str()) == Some("TemplateProcessing"));
+        let Some(template) = templates.next() else {
+            return Ok(empty);
+        };
+        if templates.next().is_some() {
+            return Err("sequence post_processor has more than one template".to_string());
+        }
+        return post_of(Some(template));
+    }
     if obj.get("type").and_then(|v| v.as_str()) != Some("TemplateProcessing") {
         return Ok(empty);
     }
